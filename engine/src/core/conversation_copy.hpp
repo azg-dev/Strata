@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -152,6 +153,51 @@ inline cudaError_t copy_nonblocking(void* dst, const void* src, size_t bytes, bo
     cudaStream_t s = nullptr;
     cudaError_t e = private_stream(s);
     if (e != cudaSuccess) return e;
+#if defined(STRATA_HIP_GFX906)
+    // On gfx906 (Vega 20) without XNACK, hipMemcpyAsync to/from unregistered pageable heap memory
+    // (0x000055...) triggers VM_L2_PROTECTION_FAULT (PERMISSION_FAULTS: 0x5) on both XDMA and TCP.
+    // Stage any Device<->Host transfer through a portable pinned buffer so the GPU never touches
+    // pageable host memory directly.
+    hipPointerAttribute_t da{}, sa{};
+    const bool dst_dev = (hipPointerGetAttributes(&da, dst) == hipSuccess && da.type == hipMemoryTypeDevice);
+    const bool src_dev = (hipPointerGetAttributes(&sa, src) == hipSuccess && sa.type == hipMemoryTypeDevice);
+    (void) hipGetLastError();
+    if (!dst_dev && !src_dev) {
+        std::memcpy(dst, src, bytes);
+        core::progress_beat();
+        return cudaSuccess;
+    }
+    if (dst_dev != src_dev) {
+        static std::mutex stage_mu;
+        static void* stage_buf = nullptr;
+        constexpr size_t kStageBytes = (size_t) 4 << 20;
+        std::lock_guard<std::mutex> lk(stage_mu);
+        if (stage_buf == nullptr) {
+            e = hipHostMalloc(&stage_buf, kStageBytes, hipHostMallocPortable);
+            if (e != hipSuccess) return e;
+        }
+        e = cudaStreamSynchronize(s);
+        if (e != cudaSuccess) return e;
+        for (size_t off = 0; off < bytes; off += kStageBytes) {
+            const size_t k = std::min(kStageBytes, bytes - off);
+            if (src_dev) {
+                e = hipMemcpyAsync(stage_buf, static_cast<const uint8_t*>(src) + off, k, hipMemcpyDeviceToHost, s);
+                if (e != hipSuccess) return e;
+                e = cudaStreamSynchronize(s);
+                if (e != cudaSuccess) return e;
+                std::memcpy(static_cast<uint8_t*>(dst) + off, stage_buf, k);
+            } else {
+                std::memcpy(stage_buf, static_cast<const uint8_t*>(src) + off, k);
+                e = hipMemcpyAsync(static_cast<uint8_t*>(dst) + off, stage_buf, k, hipMemcpyHostToDevice, s);
+                if (e != hipSuccess) return e;
+                e = cudaStreamSynchronize(s);
+                if (e != cudaSuccess) return e;
+            }
+            core::progress_beat();
+        }
+        return cudaSuccess;
+    }
+#endif
     e = cudaMemcpyAsync(dst, src, bytes, cudaMemcpyDefault, s);
     if (e != cudaSuccess || queued) return e;
     e = cudaStreamSynchronize(s);
