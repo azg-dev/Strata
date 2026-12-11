@@ -962,6 +962,17 @@ def tool_call_recovery_setting(cfg: dict) -> bool:
     return recovery
 
 
+def qwen4_strict_thinking_setting(cfg: dict) -> bool:
+    """#9245 (fork patch): config \"qwen4_strict_thinking\": true stops a Qwen4 turn ending on a stop token while the
+    parser is inside thinking (the model writes <|endoftext|> 248044 as a document separator in long reasoning, and
+    can write <|im_end|> there too). Pair it with \"--eos-ids\", \"248046\" in the run config's args so the engine
+    never stops on 248044 itself. Off unless named. Anything but true or false stops the start."""
+    strict = cfg.get("qwen4_strict_thinking", False)
+    if not isinstance(strict, bool):
+        raise SystemExit(f"[strata] config \"qwen4_strict_thinking\" must be true or false, not {strict!r}")
+    return strict
+
+
 #: #5787: the switch that turns the server's own crash reporter off.
 FAULTHANDLER_OFF = "STRATA_NO_FAULTHANDLER"
 

@@ -1352,6 +1352,17 @@ class ToolCallRecoverySwitch(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 tool_call_recovery_setting({"tool_call_recovery": bad})
 
+    def test_qwen4_strict_thinking_setting(self):
+        """#9245 (fork patch): off unless named, true or false only."""
+        from serve.server import qwen4_strict_thinking_setting
+        self.assertIs(qwen4_strict_thinking_setting({}), False)
+        self.assertIs(qwen4_strict_thinking_setting({"model": "x"}), False)
+        self.assertIs(qwen4_strict_thinking_setting({"qwen4_strict_thinking": True}), True)
+        self.assertIs(qwen4_strict_thinking_setting({"qwen4_strict_thinking": False}), False)
+        for bad in ("true", 0, 1, None, "on"):
+            with self.assertRaises(SystemExit):
+                qwen4_strict_thinking_setting({"qwen4_strict_thinking": bad})
+
     def test_a_fresh_service_reads_the_call_without_being_told(self):
         tok = ByteTokenizer()
         script = "</think>\n\n<function=write>\n" + ToolCallRecovery.PARAMS

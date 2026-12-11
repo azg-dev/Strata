@@ -303,6 +303,7 @@ from serve.server_parts.http_api import (  # noqa: F401  (moved unchanged, file 
     parse_config_text,
     read_config,
     mtp_greedy_default,
+    qwen4_strict_thinking_setting,
     request_asks_sampling,
     sampling_defaults_from_config,
     split_joined_args,
@@ -4705,6 +4706,7 @@ class Service:
         self.repeat_stop_tokens = REPEAT_STOP_TOKENS     # #606: one token this many times in a row ends a reply (0: off)
         self.anthropic_think_unasked = True               # #278: "anthropic_thinking": "on_request" -> False
         self.undeclared_tool_calls = "text"               # #4622: config "undeclared_tool_calls": "call" hands a call of an undeclared name to the client
+        self.qwen4_strict_thinking = False              # #9245 (fork patch): config "qwen4_strict_thinking": stop tokens inside Qwen4 thinking are not turn ends
         self.tool_call_recovery = True                    # default on (0.2.8): tool calls in forms next to the template's; config "tool_call_recovery": false turns it off
         # (a): a reply to a request with tools that ends in tool-call markup that is no call is written again once (default
         # on; STRATA_TOOL_MARKUP_RETRY=0 is the way back to sending it as text)
@@ -6750,9 +6752,12 @@ class Service:
                                     if force and parser.state == "reasoning" and parser.buf == THINK_END:
                                         opens = True    # #537: the held </think> was the end: the call opens there
                                         break
-                                    finish = "stop"
-                                    raw_ids.append(t)
-                                    break
+                                    if self.qwen4_strict_thinking and self.family == "qwen4" and parser.state in ("reasoning", "rcall"):
+                                        pass            # #9245 (fork patch): a stop token inside thinking is not a turn end
+                                    else:
+                                        finish = "stop"
+                                        raw_ids.append(t)
+                                        break
                                 raw_ids.append(t)
                                 seg.append(t)
                                 thinking_n += (parser.state in ("reasoning", "rcall") or getattr(parser, "reasoning_now", False))
@@ -10423,6 +10428,11 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.anthropic_think_unasked = mode == "model"
     svc.tool_call_recovery = tool_call_recovery_setting(cfg)
     svc.undeclared_tool_calls = undeclared_tool_calls_setting(cfg)
+    svc.qwen4_strict_thinking = qwen4_strict_thinking_setting(cfg)   # #9245 (fork patch)
+    if svc.qwen4_strict_thinking and svc.family == "qwen4":
+        svc.stop_ids.discard(248044)                    # #9245: <|endoftext|> is Qwen4's document separator, not a turn end
+        if isinstance(svc.engine, StrataEngine):
+            svc.engine._model_eos_ids = {248046}        # the pipe reader must not cut the stream on 248044 either
     retry = cfg.get("tool_markup_retry", True)         # (a): false (or STRATA_TOOL_MARKUP_RETRY=0) sends the markup as text
     if not isinstance(retry, bool):
         raise SystemExit(f"[strata] config \"tool_markup_retry\" must be true or false, not {retry!r}")
